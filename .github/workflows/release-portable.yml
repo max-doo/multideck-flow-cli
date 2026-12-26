@@ -109,16 +109,17 @@ jobs:
       - name: Create or update release and merge SHA256SUMS.txt
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
           TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" \
+          if ! gh release view "$TAG" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$GH_REPO" \
               --title "multideck-flow-cli ${TAG}" \
               --notes "Portable directory bundles of ffroliva/gflow-cli (MIT) built with Astral python-build-standalone (CPython 3.13). Playwright Chromium is NOT bundled; uses local Google Chrome."
           fi
           rm -f existing-sums.txt
-          gh release download "$TAG" -p SHA256SUMS.txt -O existing-sums.txt >/dev/null 2>&1 || true
+          gh release download "$TAG" -R "$GH_REPO" -p SHA256SUMS.txt -O existing-sums.txt >/dev/null 2>&1 || true
           node -e '
             const fs = require("fs");
             const map = new Map();
@@ -138,4 +139,4 @@ jobs:
           cat artifacts/SHA256SUMS.txt
           shopt -s nullglob
           FILES=(artifacts/*.zip artifacts/*.tar.gz artifacts/SHA256SUMS.txt)
-          gh release upload "$TAG" --clobber "${FILES[@]}"
+          gh release upload "$TAG" -R "$GH_REPO" --clobber "${FILES[@]}"
