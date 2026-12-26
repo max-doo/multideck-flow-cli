@@ -10,26 +10,49 @@ on:
         description: 'Release tag to publish (e.g. v0.123.0-portable.1)'
         required: true
         type: string
+      targets:
+        description: 'Comma-separated targets (empty = all 4)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
 
 jobs:
+  plan:
+    name: Plan matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        shell: bash
+        run: |
+          node -e '
+            const all = [
+              { target: "win32-x64", os: "windows-latest" },
+              { target: "darwin-arm64", os: "macos-latest" },
+              { target: "darwin-x64", os: "macos-15-intel" },
+              { target: "linux-x64", os: "ubuntu-latest" }
+            ];
+            const raw = (process.env.INPUT_TARGETS || "").trim();
+            const wanted = raw ? new Set(raw.split(",").map(s => s.trim()).filter(Boolean)) : null;
+            const picked = wanted ? all.filter(x => wanted.has(x.target)) : all;
+            if (picked.length === 0) process.exit(1);
+            require("fs").appendFileSync(process.env.GITHUB_OUTPUT, "matrix=" + JSON.stringify({ include: picked }) + "\n");
+          '
+        env:
+          INPUT_TARGETS: ${{ github.event.inputs.targets }}
+
   build:
     name: Build (${{ matrix.target }})
+    needs: plan
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: win32-x64
-            os: windows-latest
-          - target: darwin-arm64
-            os: macos-latest
-          - target: darwin-x64
-            os: macos-15-intel
-          - target: linux-x64
-            os: ubuntu-latest
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -63,22 +86,27 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: build
+    if: always() && needs.build.result != 'cancelled'
     runs-on: ubuntu-latest
     steps:
-      - name: Download all artifacts
+      - name: Download completed artifacts
         uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+        continue-on-error: true
 
-      - name: Generate SHA256SUMS.txt
+      - name: Verify at least one archive built
         shell: bash
         run: |
-          cd artifacts
-          cat *.sha256 | sort > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          mkdir -p artifacts
+          ls -la artifacts
+          if ! ls artifacts/*.zip artifacts/*.tar.gz >/dev/null 2>&1; then
+            echo "No built archives found." >&2
+            exit 1
+          fi
 
-      - name: Create or update release
+      - name: Create or update release and merge SHA256SUMS.txt
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -89,4 +117,25 @@ jobs:
               --title "multideck-flow-cli ${TAG}" \
               --notes "Portable directory bundles of ffroliva/gflow-cli (MIT) built with Astral python-build-standalone (CPython 3.13). Playwright Chromium is NOT bundled; uses local Google Chrome."
           fi
-          gh release upload "$TAG" --clobber artifacts/*.zip artifacts/*.tar.gz artifacts/SHA256SUMS.txt
+          rm -f existing-sums.txt
+          gh release download "$TAG" -p SHA256SUMS.txt -O existing-sums.txt >/dev/null 2>&1 || true
+          node -e '
+            const fs = require("fs");
+            const map = new Map();
+            const addLines = (text) => {
+              for (const line of text.split(/\r?\n/)) {
+                const m = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line.trim());
+                if (m) map.set(m[2].trim(), m[1].toLowerCase());
+              }
+            };
+            if (fs.existsSync("existing-sums.txt")) addLines(fs.readFileSync("existing-sums.txt", "utf8"));
+            for (const f of fs.readdirSync("artifacts")) {
+              if (f.endsWith(".sha256")) addLines(fs.readFileSync("artifacts/" + f, "utf8"));
+            }
+            const out = [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([n, h]) => `${h}  ${n}`).join("\n") + "\n";
+            fs.writeFileSync("artifacts/SHA256SUMS.txt", out, "utf8");
+          '
+          cat artifacts/SHA256SUMS.txt
+          shopt -s nullglob
+          FILES=(artifacts/*.zip artifacts/*.tar.gz artifacts/SHA256SUMS.txt)
+          gh release upload "$TAG" --clobber "${FILES[@]}"
