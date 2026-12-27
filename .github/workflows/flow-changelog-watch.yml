@@ -9,7 +9,7 @@ name: Flow changelog watch
 
 on:
   schedule:
-    - cron: "30 6 * * *" # daily, 06:30 UTC
+    - cron: "30 6 * * 1" # weekly on Monday, 06:30 UTC
   workflow_dispatch:
     inputs:
       dry_run:
